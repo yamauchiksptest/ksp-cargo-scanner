@@ -35,7 +35,7 @@
 // 積荷管理ウェブアプリのURL（デプロイURLが変わったらここを書き換える）
 var APP_URL = "https://script.google.com/macros/s/AKfycbzy4xvDc0hrcqtXvImTzp9Hj8BOx5Ilo66G8KpLl6XWN0-kyqBSGJHS7oeojYbNQ18nHQ/exec";
 
-var lastId = "", lastTime = 0, doneCount = 0, pending = [], busy = false, cbSeq = 0;
+var lastId = "", lastTime = 0, doneCount = 0, pending = [], inFlight = 0, cbSeq = 0, warnUntil = 0;
 var COLORS = {ok:"#2fbf71", warn:"#e6b800", ng:"#ff5147"};
 var MARKS = {ok:"✓", warn:"!", ng:"×"};
 
@@ -87,21 +87,30 @@ function show(r){
 
 function showCount(){
   document.getElementById("count").textContent =
-    "記録済み " + doneCount + " 件" + (pending.length ? "（送信待ち " + pending.length + " 件）" : "");
+    "記録済み " + doneCount + " 件" + ((pending.length + inFlight) ? "（送信待ち " + (pending.length + inFlight) + " 件）" : "");
 }
 
+// 読み取りは即座に音で知らせ、送信は裏で並行処理する。
+// サーバー応答（数秒かかる）を待たずに次の荷札を読めるようにするため。
 function send(id){
-  busy = true;
+  inFlight++;
   callApp({action:"scan", id:id}, function(r){
-    busy = false; doneCount++; show(r); showCount(); flushPending();
+    inFlight--; doneCount++;
+    if (r.kind === "ok"){
+      if (Date.now() > warnUntil) show(r);
+    } else {
+      warnUntil = Date.now() + 6000;
+      show(r);
+    }
+    showCount(); flushPending();
   }, function(){
-    busy = false; pending.push(id);
+    inFlight--; pending.push(id);
     show({kind:"warn", title:"送信失敗（再送します）", body:"電波の良い場所でそのまま待ってください。", label:id});
     showCount();
   });
 }
 
-function flushPending(){ if (!busy && pending.length) send(pending.shift()); }
+function flushPending(){ while (inFlight < 3 && pending.length) send(pending.shift()); }
 setInterval(flushPending, 5000);
 
 function extractId(text){
@@ -115,8 +124,12 @@ function onScan(text){
   var id = extractId(text), now = Date.now();
   if (id === lastId && now - lastTime < 3000) return;
   lastId = id; lastTime = now;
-  if (busy){ pending.push(id); showCount(); return; }
-  send(id);
+  // 読めた時点で即フィードバック。結果（警告など）は応答が返ってから表示する。
+  beep("ok");
+  if (now > warnUntil){
+    show({kind:"ok", title:"読み取りました", body:"記録中…次の荷札をどうぞ", label:id});
+  }
+  pending.push(id); showCount(); flushPending();
 }
 
 refreshInfo();
