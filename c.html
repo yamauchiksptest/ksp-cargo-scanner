@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>積荷チェック</title>
+</head>
+<body>
+<p>チェックページへ移動しています…</p>
+<script>
+  var WEBAPP = "https://script.google.com/macros/s/AKfycbzy4xvDc0hrcqtXvImTzp9Hj8BOx5Ilo66G8KpLl6XWN0-kyqBSGJHS7oeojYbNQ18nHQ/exec";
+  var id = new URLSearchParams(location.search).get("id") || "";
+  location.replace(WEBAPP + "?id=" + encodeURIComponent(id));
+</script>
+</body>
+</html>
