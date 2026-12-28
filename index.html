@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>積荷チェック（連写スキャン）</title>
+<style>
+  body{font-family:sans-serif;margin:0;background:#111;color:#fff}
+  #head{padding:10px 14px;font-size:15px;background:#222}
+  #head b{font-size:18px}
+  #reader{width:100%;max-width:520px;margin:0 auto}
+  #status{padding:14px;text-align:center;min-height:130px}
+  #mark{font-size:64px;line-height:1.1}
+  #title{font-size:26px;font-weight:bold;margin:4px 0}
+  #label{font-size:20px;font-weight:bold}
+  #body{font-size:15px;color:#ddd;margin-top:4px}
+  #count{padding:8px 14px;font-size:14px;color:#bbb;text-align:center}
+  button{font-size:16px;padding:10px 18px;margin:8px;border-radius:8px;border:0;background:#2b6cb0;color:#fff}
+</style>
+</head>
+<body>
+<div id="head">現在フェーズ：<b id="phase">読み込み中…</b>　担当：<span id="checker"></span>
+  <button onclick="refreshInfo()">再読み込み</button></div>
+<div id="reader"></div>
+<div id="status">
+  <div id="mark">📷</div>
+  <div id="title">荷札をかざしてください</div>
+  <div id="label"></div>
+  <div id="body">カメラの許可を求められたら「許可」を押してください。</div>
+</div>
+<div id="count">記録済み 0 件</div>
+
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script>
+// 積荷管理ウェブアプリのURL（デプロイURLが変わったらここを書き換える）
+var APP_URL = "https://script.google.com/macros/s/AKfycbzy4xvDc0hrcqtXvImTzp9Hj8BOx5Ilo66G8KpLl6XWN0-kyqBSGJHS7oeojYbNQ18nHQ/exec";
+
+var lastId = "", lastTime = 0, doneCount = 0, pending = [], busy = false, cbSeq = 0;
+var COLORS = {ok:"#2fbf71", warn:"#e6b800", ng:"#ff5147"};
+var MARKS = {ok:"✓", warn:"!", ng:"×"};
+
+// JSONPでウェブアプリを呼ぶ（外部ページから結果を受け取るため）
+function callApp(params, onOk, onFail) {
+  var cb = "cb" + (++cbSeq) + "_" + Date.now();
+  var script = document.createElement("script");
+  var timer = setTimeout(function(){ cleanup(); onFail(); }, 15000);
+  function cleanup(){ clearTimeout(timer); delete window[cb]; script.remove(); }
+  window[cb] = function(r){ cleanup(); onOk(r); };
+  script.onerror = function(){ cleanup(); onFail(); };
+  var qs = Object.keys(params).map(function(k){
+    return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]);
+  }).join("&");
+  script.src = APP_URL + "?" + qs + "&callback=" + cb;
+  document.body.appendChild(script);
+}
+
+function refreshInfo(){
+  callApp({action:"info"}, function(r){
+    document.getElementById("phase").textContent = r.phase || "未設定";
+    document.getElementById("checker").textContent = r.checker || "";
+  }, function(){
+    document.getElementById("phase").textContent = "取得失敗（再読み込みを押してください）";
+  });
+}
+
+function beep(kind){
+  try{
+    var ctx = beep.ctx || (beep.ctx = new (window.AudioContext || window.webkitAudioContext)());
+    var o = ctx.createOscillator(), g = ctx.createGain();
+    o.connect(g); g.connect(ctx.destination);
+    o.frequency.value = kind === "ok" ? 880 : (kind === "warn" ? 520 : 220);
+    g.gain.setValueAtTime(0.25, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    o.start(); o.stop(ctx.currentTime + 0.25);
+  }catch(e){}
+  if (navigator.vibrate) navigator.vibrate(kind === "ok" ? [80] : (kind === "warn" ? [80,60,80] : [200,80,200]));
+}
+
+function show(r){
+  var m = document.getElementById("mark");
+  m.textContent = MARKS[r.kind] || "?"; m.style.color = COLORS[r.kind] || "#fff";
+  var t = document.getElementById("title");
+  t.textContent = r.title; t.style.color = COLORS[r.kind] || "#fff";
+  document.getElementById("label").textContent = r.label || "";
+  document.getElementById("body").textContent = r.body || "";
+  beep(r.kind);
+}
+
+function showCount(){
+  document.getElementById("count").textContent =
+    "記録済み " + doneCount + " 件" + (pending.length ? "（送信待ち " + pending.length + " 件）" : "");
+}
+
+function send(id){
+  busy = true;
+  callApp({action:"scan", id:id}, function(r){
+    busy = false; doneCount++; show(r); showCount(); flushPending();
+  }, function(){
+    busy = false; pending.push(id);
+    show({kind:"warn", title:"送信失敗（再送します）", body:"電波の良い場所でそのまま待ってください。", label:id});
+    showCount();
+  });
+}
+
+function flushPending(){ if (!busy && pending.length) send(pending.shift()); }
+setInterval(flushPending, 5000);
+
+function extractId(text){
+  var m = String(text).match(/[?&]id=([^&]+)/);
+  if (m) return decodeURIComponent(m[1]);
+  var m2 = String(text).match(/KSP-[A-Z]\d{2}/);
+  return m2 ? m2[0] : String(text).trim();
+}
+
+function onScan(text){
+  var id = extractId(text), now = Date.now();
+  if (id === lastId && now - lastTime < 3000) return;
+  lastId = id; lastTime = now;
+  if (busy){ pending.push(id); showCount(); return; }
+  send(id);
+}
+
+refreshInfo();
+try{ if (navigator.wakeLock) navigator.wakeLock.request("screen"); }catch(e){}
+
+var qr = new Html5Qrcode("reader");
+qr.start({facingMode:"environment"}, {fps:10, qrbox:{width:240, height:240}}, onScan, function(){})
+  .catch(function(e){
+    show({kind:"ng", title:"カメラが起動しません",
+          body:"ブラウザのカメラ許可を確認して、ページを再読み込みしてください。", label:""});
+  });
+</script>
+</body>
+</html>
